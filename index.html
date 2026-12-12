@@ -7796,6 +7796,7 @@
         state.dfEchoTimer = null;
       }
       if (state.dfRecognition) {
+        state.dfRecognition._manualAbort = true;
         try { state.dfRecognition.abort(); } catch (e) {}
         state.dfRecognition = null;
       }
@@ -8502,9 +8503,11 @@
           const resBox = document.getElementById(`s3-check-res-${idx}`);
           const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-          // If already listening on this button, stop it
+          // If already listening on this button, gracefully stop so the browser grades what was spoken
           if (btn.dataset.listening === '1') {
-            stopDailyAudio();
+            if (state.dfRecognition) {
+              try { state.dfRecognition.stop(); } catch (e) {}
+            }
             btn.dataset.listening = '0';
             btn.textContent = '🎤 Check Shadowing';
             btn.classList.remove('bg-rose-600', 'hover:bg-rose-700', 'animate-pulse');
@@ -8529,7 +8532,7 @@
               idx,
               lines[idx],
               prog,
-              'Trình duyệt hiện tại chưa hỗ trợ Micro trực tiếp.'
+              'Trình duyệt hiện tại chưa hỗ trợ Micro trực tiếp (hãy dùng Chrome hoặc Edge).'
             );
             return;
           }
@@ -8537,18 +8540,23 @@
           try {
             const recognition = new SpeechRec();
             recognition.lang = state.accent || 'en-US';
-            recognition.interimResults = false;
+            recognition.interimResults = true;
+            recognition.continuous = false;
             recognition.maxAlternatives = 1;
+            recognition._manualAbort = false;
             state.dfRecognition = recognition;
 
+            let latestTranscript = '';
+            let hasEvaluated = false;
+
             btn.dataset.listening = '1';
-            btn.textContent = '⏹️ Đang nghe... (Bấm để dừng)';
+            btn.textContent = '⏹️ Đang nghe... (Bấm để chấm)';
             btn.classList.remove('bg-emerald-600', 'hover:bg-emerald-700');
             btn.classList.add('bg-rose-600', 'hover:bg-rose-700', 'animate-pulse');
 
             resBox.classList.remove('hidden');
             resBox.className = 'mt-3 p-3.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-900 text-xs sm:text-sm';
-            resBox.innerHTML = '🎙️ <strong>Đang lắng nghe...</strong> Hãy đọc to và rõ ràng câu tiếng Anh ở trên!';
+            resBox.innerHTML = '🎙️ <strong>Micro đang thu âm...</strong> Hãy đọc to câu tiếng Anh ở trên (chữ sẽ hiện trực tiếp tại đây)!';
 
             const resetBtnUI = () => {
               btn.dataset.listening = '0';
@@ -8558,23 +8566,47 @@
             };
 
             recognition.onresult = (event) => {
-              const spoken = event.results[0][0].transcript;
-              renderShadowingEvalResult(resBox, idx, lines[idx], spoken, prog);
+              let interimText = '';
+              let finalText = '';
+              for (let i = 0; i < event.results.length; i++) {
+                const t = event.results[i][0].transcript;
+                if (event.results[i].isFinal) finalText += t + ' ';
+                else interimText += t + ' ';
+              }
+              latestTranscript = (finalText || interimText).trim();
+
+              if (finalText.trim()) {
+                hasEvaluated = true;
+                renderShadowingEvalResult(resBox, idx, lines[idx], finalText.trim(), prog);
+              } else if (latestTranscript) {
+                resBox.className = 'mt-3 p-3.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-900 text-xs sm:text-sm';
+                resBox.innerHTML = `🎙️ <strong>Đang nghe thấy:</strong> <em>"${latestTranscript}"</em> <span class="text-xs text-indigo-600">(đọc xong ngừng 1 giây hoặc bấm nút đỏ để chấm)</span>`;
+              }
             };
 
             recognition.onerror = (event) => {
               resetBtnUI();
+              if (recognition._manualAbort) return;
+
               if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
                 renderShadowingFallback(
                   resBox,
                   idx,
                   lines[idx],
                   prog,
-                  'Khung Preview đang chặn quyền Micro trực tiếp của trình duyệt.'
+                  'Trình duyệt hoặc khung Preview đang chặn quyền Micro trực tiếp.'
                 );
               } else if (event.error === 'no-speech') {
                 resBox.className = 'mt-3 p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs sm:text-sm';
-                resBox.innerHTML = '🔇 Không nghe thấy giọng nói. Hãy bấm <strong>🎤 Check Shadowing</strong> và đọc to hơn một chút nhé!';
+                resBox.innerHTML = '🔇 Không nghe thấy giọng nói. Hãy kiểm tra Micro máy tính rồi bấm <strong>🎤 Check Shadowing</strong> và đọc to hơn nhé!';
+              } else if (event.error === 'aborted') {
+                renderShadowingFallback(
+                  resBox,
+                  idx,
+                  lines[idx],
+                  prog,
+                  'Micro bị ngắt đột ngột (aborted). Nếu thanh Win + H đang mở hoặc ứng dụng khác đang chiếm Micro, hãy tắt đi và dùng Chrome/Edge rồi thử lại!'
+                );
               } else {
                 renderShadowingFallback(
                   resBox,
@@ -8588,7 +8620,11 @@
 
             recognition.onend = () => {
               resetBtnUI();
-              state.dfRecognition = null;
+              if (!hasEvaluated && latestTranscript && !recognition._manualAbort) {
+                hasEvaluated = true;
+                renderShadowingEvalResult(resBox, idx, lines[idx], latestTranscript, prog);
+              }
+              if (state.dfRecognition === recognition) state.dfRecognition = null;
             };
 
             recognition.start();
@@ -8598,7 +8634,7 @@
               idx,
               lines[idx],
               prog,
-              'Khung Preview không cho phép khởi động Micro trực tiếp.'
+              'Không thể khởi động Micro trực tiếp trên trình duyệt này.'
             );
           }
         });
